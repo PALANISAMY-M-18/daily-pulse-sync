@@ -30,11 +30,14 @@ export const App: React.FC = () => {
   const [grades, setGrades] = useState<BeatGrade[]>([null, null, null, null, null]);
   const [lastFeedback, setLastFeedback] = useState<string>('Sync with the daily frequency');
   const [copied, setCopied] = useState<boolean>(false);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
 
   const [communitySync, setCommunitySync] = useState<number>(0);
   const [playersToday, setPlayersToday] = useState<number>(0);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioMasterGainRef = useRef<GainNode | null>(null);
+  const soundEnabledRef = useRef<boolean>(true);
   const targetTimestampsRef = useRef<number[]>([]);
   const currentTapIndexRef = useRef<number>(0);
   const gradesRef = useRef<BeatGrade[]>([null, null, null, null, null]);
@@ -50,17 +53,35 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  const playTone = useCallback((freq: number, type: OscillatorType = 'sine', duration = 0.25) => {
-    try {
-      if (!audioCtxRef.current) {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        audioCtxRef.current = new AudioCtx();
-      }
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') void ctx.resume();
+  const getAudioContext = useCallback(() => {
+    if (!audioCtxRef.current) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      audioCtxRef.current = new AudioCtx();
+      audioMasterGainRef.current = audioCtxRef.current.createGain();
+      audioMasterGainRef.current.connect(audioCtxRef.current.destination);
+    }
+    return audioCtxRef.current;
+  }, []);
 
+  const prepareAudio = useCallback(() => {
+    if (!soundEnabledRef.current) return;
+    try {
+      const ctx = getAudioContext();
+      if (ctx.state === 'suspended') void ctx.resume();
+    } catch {
+      // Ignore audio block
+    }
+  }, [getAudioContext]);
+
+  const playTone = useCallback((freq: number, type: OscillatorType = 'sine', duration = 0.25) => {
+    if (!soundEnabledRef.current) return;
+    try {
+      const ctx = getAudioContext();
+      const masterGain = audioMasterGainRef.current;
+      if (!masterGain) return;
+      if (ctx.state === 'suspended') void ctx.resume();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = type;
@@ -70,13 +91,27 @@ export const App: React.FC = () => {
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
 
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(masterGain);
       osc.start();
       osc.stop(ctx.currentTime + duration);
     } catch {
       // Ignore audio block
     }
-  }, []);
+  }, [getAudioContext]);
+
+  const toggleSound = () => {
+    const enabled = !soundEnabledRef.current;
+    soundEnabledRef.current = enabled;
+    setSoundEnabled(enabled);
+    if (enabled) {
+      prepareAudio();
+      if (audioCtxRef.current && audioMasterGainRef.current) {
+        audioMasterGainRef.current.gain.setValueAtTime(1, audioCtxRef.current.currentTime);
+      }
+    } else if (audioCtxRef.current && audioMasterGainRef.current) {
+      audioMasterGainRef.current.gain.setValueAtTime(0, audioCtxRef.current.currentTime);
+    }
+  };
 
   const finishRound = useCallback(async () => {
     // Mark any untapped beats as MISS so UI is clear
@@ -119,6 +154,7 @@ export const App: React.FC = () => {
   }, []);
 
   const startRound = useCallback(() => {
+    prepareAudio();
     const emptyGrades: BeatGrade[] = [null, null, null, null, null];
     gradesRef.current = emptyGrades;
     setGrades(emptyGrades);
@@ -174,7 +210,7 @@ export const App: React.FC = () => {
         void finishRound();
       }, t - now + 450);
     }, elapsed);
-  }, [finishRound, playTone]);
+  }, [finishRound, playTone, prepareAudio]);
 
   const handleTap = useCallback(() => {
     if (phase !== 'PLAY') return;
@@ -247,6 +283,17 @@ export const App: React.FC = () => {
   return (
     <div className="flex flex-col items-center justify-between min-h-screen bg-slate-950 text-white p-6 select-none font-sans">
       <div className="w-full max-w-md bg-slate-900/90 border border-slate-800 rounded-2xl p-4 shadow-lg">
+        <div className="flex justify-end mb-3">
+          <button
+            type="button"
+            onClick={toggleSound}
+            aria-label={soundEnabled ? 'Mute game sounds' : 'Unmute game sounds'}
+            aria-pressed={soundEnabled}
+            className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+          >
+            Sound: {soundEnabled ? 'On' : 'Off'}
+          </button>
+        </div>
         <div className="flex justify-between text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
           <span>Subreddit Resonance</span>
           <span className="text-orange-400">
@@ -331,9 +378,12 @@ export const App: React.FC = () => {
                 onClick={copyResults}
                 className="px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-extrabold text-sm transition cursor-pointer"
               >
-                {copied ? 'Copied! Paste in Comments' : 'Share Score'}
+                {copied ? 'Copied! Reply in the pinned thread' : 'Copy Score'}
               </button>
             </div>
+            <p className="text-center text-xs text-slate-400">
+              Share your score as a reply in the pinned daily thread.
+            </p>
             <button
               onClick={startRound}
               className="text-xs text-slate-400 hover:text-white underline self-center cursor-pointer"
